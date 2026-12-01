@@ -921,7 +921,7 @@ class WPEL_Admin {
 							<th scope="row">Track opens</th>
 							<td><label><input type="checkbox" name="<?php echo esc_attr( WPEL_OPTION ); ?>[track_opens]" id="wpel_track_opens" value="1" <?php checked( $track_opens ); ?>> Alert me when form submissions are missed</label>
 							<?php // Missed-submission alerts always go by both channels, see WPEL_Mailgun_Monitor::notify_unopened(). ?>
-							<p class="description">Shows in the Log whether each email was opened. Treat it as a good hint, not a guarantee: some email apps open emails automatically. Sent by SMS and email (to the alert email).</p>
+							<p class="description">Shows in the Log whether each email was opened. Treat it as a good hint, not a guarantee: some email apps open emails automatically. An email sent to several people counts as opened once any one of them opens it, and then no one is alerted about it. Sent by SMS and email (to the alert email).</p>
 							<div class="wpel-unopened-row"<?php echo $track_opens ? '' : ' style="display:none"'; ?>>
 								<p><label for="wpel_unopened_hours">Alert me if a form submission email isn't opened within</label>
 								<input name="<?php echo esc_attr( WPEL_OPTION ); ?>[unopened_hours]" id="wpel_unopened_hours" type="number" min="1" value="<?php echo esc_attr( isset( $o['unopened_hours'] ) ? $o['unopened_hours'] : 24 ); ?>" style="width:70px">
