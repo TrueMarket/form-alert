@@ -102,8 +102,16 @@ $build_payload = function ( $event, $message_id, $recipient, $subject, $sig_mode
 		$data['delivery-status'] = array( 'code' => 250, 'message' => 'OK' );
 	}
 	if ( 'opened' === $event ) {
-		$data['ip']             = '203.0.113.10';
-		$data['client-info']    = array( 'client-name' => 'Simulator', 'device-type' => 'desktop', 'bot' => $bot );
+		$data['ip']          = '203.0.113.10';
+		$data['geolocation'] = array( 'country' => 'US', 'region' => 'Unknown', 'city' => 'Simville' );
+		$data['client-info'] = array(
+			'client-name' => 'Simulator',
+			'client-type' => 'email client',
+			'client-os'   => 'Windows',
+			'device-type' => 'desktop',
+			'user-agent'  => 'Simulator/1.0',
+			'bot'         => $bot,
+		);
 	}
 
 	return array(
@@ -248,6 +256,15 @@ $row  = $get_row( $row_id );
 $check( 'First open by a person → 200, open_count +1', 200 === $code && (int) $row->open_count === $opens_before + 1, "HTTP {$code}, open_count {$row->open_count}" );
 $check( 'first_opened_at and last_opened_at are set', ! empty( $row->first_opened_at ) && ! empty( $row->last_opened_at ), "first {$row->first_opened_at}" );
 $check( 'Open did not overwrite the delivery status', 'delivered' === $row->status, "status {$row->status}" );
+$events = json_decode( (string) $row->event_log, true );
+$last   = is_array( $events ) && $events ? end( $events ) : array();
+$entry  = isset( $last['e'] ) ? $last['e'] : '';
+$check(
+	'Open is on the timeline with recipient, client, IP, place, delay and user agent',
+	0 === strpos( $entry, 'opened · by ' . $recipient . ' · Simulator (email client, Windows, desktop) · IP 203.0.113.10, Simville, US · ' )
+		&& false !== strpos( $entry, ' after sending · user agent: Simulator/1.0' ),
+	$entry
+);
 
 $first_opened = $row->first_opened_at;
 sleep( 1 ); // So a changed first_opened_at would be visible.

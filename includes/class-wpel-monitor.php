@@ -556,15 +556,14 @@ class WPEL_Mailgun_Monitor {
 		// can't be matched (e.g. already pruned) is silently dropped: with no send
 		// row to attach to, there's nothing useful to log.
 		if ( 'opened' === $type ) {
-			if ( $row_id && $this->row_exists( $row_id ) ) {
-				$bot = $this->open_bot( $event );
-				if ( '' === $bot ) {
-					$this->record_open( $row_id );
-				} else {
-					// Not counted, so the email can still be alerted as missed;
-					// kept on the timeline so it's clear why Opens stayed at 0.
-					$this->log_event( $row_id, 'automatic_open: ' . $bot );
-				}
+			$sent_at = $row_id ? $this->row_created_at( $row_id ) : null;
+			if ( null !== $sent_at ) {
+				$bot    = $this->open_bot( $event );
+				$detail = $this->describe_open( $event, $sent_at );
+				// A bot open isn't counted, so the email can still be alerted as
+				// missed; it's kept on the timeline so it's clear why Opens
+				// stayed at 0. Either way the entry says who and what opened it.
+				$this->record_open( $row_id, ( '' === $bot ? 'opened' : 'automatic_open: ' . $bot ) . $detail, '' === $bot );
 			}
 			return new WP_REST_Response( array( 'ok' => true ), 200 );
 		}
@@ -1691,27 +1690,136 @@ class WPEL_Mailgun_Monitor {
 	}
 
 	/**
-	 * Bumps open_count and stamps first/last_opened_at for an 'opened' webhook
-	 * event Mailgun didn't flag as automatic (see open_bot()). A raw UPDATE (rather than read-then-write via update_row()) so
-	 * concurrent opens for the same row increment atomically instead of racing.
+	 * Where an 'opened' event came from, for the timeline: which recipient
+	 * opened it, the mail client, OS and device Mailgun detected, the IP and
+	 * its rough location, how long after sending, and the user agent. A
+	 * security scanner or a mail app fetching images for every message
+	 * usually shows up as a datacenter IP, an open seconds after sending, or
+	 * a recipient nobody expected. Fields Mailgun leaves out or reports as
+	 * unknown are skipped.
+	 *
+	 * @param array  $event   The webhook's event-data.
+	 * @param string $sent_at The row's created_at (site time).
+	 * @return string The details, each starting with " · "; '' when there are none.
 	 */
-	private function record_open( $id ) {
-		global $wpdb;
-		$now = current_time( 'mysql' );
-		$wpdb->query(
-			$wpdb->prepare(
-				"UPDATE " . self::table() . "
-				 SET open_count = open_count + 1,
-				     first_opened_at = COALESCE(first_opened_at, %s),
-				     last_opened_at = %s,
-				     updated_at = %s
-				 WHERE id = %d",
-				$now,
-				$now,
-				$now,
-				$id
+	private function describe_open( $event, $sent_at ) {
+		$info  = isset( $event['client-info'] ) && is_array( $event['client-info'] ) ? $event['client-info'] : array();
+		$geo   = isset( $event['geolocation'] ) && is_array( $event['geolocation'] ) ? $event['geolocation'] : array();
+		$parts = array();
+
+		$recipient = $this->event_text( $event, 'recipient' );
+		if ( '' !== $recipient ) {
+			$parts[] = 'by ' . $recipient;
+		}
+
+		// "Outlook 2016 (email client, Windows, desktop)".
+		$client = $this->event_text( $info, 'client-name' );
+		$about  = array_filter(
+			array(
+				$this->event_text( $info, 'client-type' ),
+				$this->event_text( $info, 'client-os' ),
+				$this->event_text( $info, 'device-type' ),
+			),
+			'strlen'
+		);
+		if ( '' !== $client || $about ) {
+			$parts[] = trim( ( '' !== $client ? $client : 'unknown client' ) . ( $about ? ' (' . implode( ', ', $about ) . ')' : '' ) );
+		}
+
+		$ip    = $this->event_text( $event, 'ip' );
+		$place = implode(
+			', ',
+			array_filter(
+				array(
+					$this->event_text( $geo, 'city' ),
+					$this->event_text( $geo, 'region' ),
+					$this->event_text( $geo, 'country' ),
+				),
+				'strlen'
 			)
 		);
+		if ( '' !== $ip || '' !== $place ) {
+			$parts[] = trim( ( '' !== $ip ? 'IP ' . $ip : '' ) . ( '' !== $place ? ( '' !== $ip ? ', ' : '' ) . $place : '' ) );
+		}
+
+		$sent = (int) get_gmt_from_date( $sent_at, 'U' );
+		if ( $sent > 0 ) {
+			$when    = isset( $event['timestamp'] ) && is_numeric( $event['timestamp'] ) ? (int) $event['timestamp'] : time();
+			$parts[] = human_time_diff( $sent, $sent + max( 0, $when - $sent ) ) . ' after sending';
+		}
+
+		$agent = $this->event_text( $info, 'user-agent' );
+		if ( '' !== $agent ) {
+			$parts[] = 'user agent: ' . ( strlen( $agent ) > 300 ? substr( $agent, 0, 300 ) . '…' : $agent );
+		}
+
+		return $parts ? ' · ' . implode( ' · ', $parts ) : '';
+	}
+
+	/**
+	 * A scalar field from a webhook payload array as trimmed, single-line
+	 * text; '' when it's missing, not scalar, or Mailgun's "unknown".
+	 *
+	 * @param array  $data
+	 * @param string $key
+	 * @return string
+	 */
+	private function event_text( $data, $key ) {
+		if ( ! isset( $data[ $key ] ) || ! is_scalar( $data[ $key ] ) ) {
+			return '';
+		}
+		$text = trim( preg_replace( '/\s+/', ' ', (string) $data[ $key ] ) );
+		return 'unknown' === strtolower( $text ) ? '' : $text;
+	}
+
+	/**
+	 * Records an 'opened' webhook event: appends $event to the row's
+	 * timeline and, when $counted (Mailgun didn't flag it as automatic, see
+	 * open_bot()), bumps open_count and stamps first/last_opened_at. One raw
+	 * UPDATE rather than update_row()'s read-then-write, so opens arriving
+	 * together (a scanner opening every recipient's copy at once, say) all
+	 * count and all land on the timeline. The append mirrors update_row(): a
+	 * missing or unreadable timeline starts over with this entry.
+	 *
+	 * @param int    $id
+	 * @param string $event   Timeline text.
+	 * @param bool   $counted Whether it counts as an open.
+	 */
+	private function record_open( $id, $event, $counted ) {
+		global $wpdb;
+		$now   = current_time( 'mysql' );
+		$entry = wp_json_encode( array( 't' => $now, 'e' => $event ) );
+		$set   = '';
+		$args  = array();
+		if ( $counted ) {
+			$set  = 'open_count = open_count + 1, first_opened_at = COALESCE(first_opened_at, %s), last_opened_at = %s,';
+			$args = array( $now, $now );
+		}
+		$wpdb->query(
+			$wpdb->prepare(
+				'UPDATE ' . self::table() . " SET {$set}
+				     event_log = CASE
+				         WHEN event_log IS NULL OR event_log NOT LIKE '[{%%}]' THEN CONCAT('[', %s, ']')
+				         ELSE CONCAT(LEFT(event_log, CHAR_LENGTH(event_log) - 1), ',', %s, ']')
+				     END,
+				     updated_at = %s
+				 WHERE id = %d",
+				array_merge( $args, array( $entry, $entry, $now, $id ) )
+			)
+		);
+	}
+
+	/**
+	 * A row's created_at (when it was sent, in site time), or null when
+	 * there's no such row.
+	 *
+	 * @param int $id
+	 * @return string|null
+	 */
+	private function row_created_at( $id ) {
+		global $wpdb;
+		$created = $wpdb->get_var( $wpdb->prepare( "SELECT created_at FROM " . self::table() . " WHERE id = %d", $id ) );
+		return null === $created ? null : (string) $created;
 	}
 
 	private function row_exists( $id ) {
