@@ -2,7 +2,7 @@
 Contributors: jimlaroche
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
-Stable tag: 2.2.31
+Stable tag: 2.2.32
 
 Sends outgoing WordPress email through the Mailgun HTTP API, logs every send, reconciles delivery via Mailgun webhooks, and alerts on failure.
 
@@ -11,6 +11,9 @@ Sends outgoing WordPress email through the Mailgun HTTP API, logs every send, re
 Form Alert replaces WP Mail SMTP (or any other SMTP plugin) as the mail transport, sending directly through Mailgun's HTTP API. Every send is logged and reconciled against Mailgun's webhook events (delivered vs. bounced vs. complained), and failures trigger alerts by email and SMS (Twilio). Sites without their own Mailgun domain yet send through a shared Mailgun SMTP fallback, with no delivery or open tracking. See README.md in the plugin folder for full setup and configuration details.
 
 == Changelog ==
+
+= 2.2.32 =
+* Added a plain-text version to every HTML email, sent through the Mailgun API or the SMTP fallback, since spam filters scored HTML-only mail worse; it kept the same words as the HTML, showed a link's address in brackets when it differed from the link text, and left a plain-text version another plugin had already set alone
 
 = 2.2.31 =
 * Logged every open on the email's timeline with the recipient who opened it, the mail client, OS and device, the IP and rough location, how long after sending, and the user agent, so opens nobody made (a security scanner, or another recipient) could be traced

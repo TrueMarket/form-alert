@@ -89,6 +89,74 @@ class WPEL_Mailer {
 
 		add_filter( 'pre_wp_mail', array( $this, 'send' ), 10, 2 );
 		add_action( 'phpmailer_init', array( $this, 'configure_smtp' ) );
+		add_action( 'phpmailer_init', array( $this, 'add_text_part' ) );
+	}
+
+	/**
+	 * phpmailer_init callback: gives an HTML email going out through
+	 * PHPMailer (SMTP fallback or WordPress's default transport) a plain-text
+	 * part, as send_via_api() does for the API. Leaves one another plugin
+	 * already set alone; core empties it before every send.
+	 *
+	 * @param PHPMailer\PHPMailer\PHPMailer $phpmailer
+	 */
+	public function add_text_part( $phpmailer ) {
+		if ( 'text/html' !== $phpmailer->ContentType || '' !== trim( (string) $phpmailer->AltBody ) ) {
+			return;
+		}
+		$phpmailer->AltBody = self::html_to_text( $phpmailer->Body );
+	}
+
+	/**
+	 * A plain-text version of an HTML email, sent with it as the text/plain
+	 * alternative. Spam filters score HTML-only mail worse, and mail apps set
+	 * to plain text show this part. It keeps the same words as the HTML,
+	 * since filters also penalise parts that differ: blocks and <br> become
+	 * line breaks, list items start with "- ", and a link's address follows
+	 * its text in brackets unless the text already is the address. Head,
+	 * style and script content and comments are dropped.
+	 *
+	 * @param string $html
+	 * @return string '' when the HTML has no text.
+	 */
+	public static function html_to_text( $html ) {
+		$text = (string) $html;
+		$text = (string) preg_replace( '#<(head|style|script|title)\b[^>]*>.*?</\1\s*>#is', '', $text );
+		$text = (string) preg_replace( '#<!--.*?-->#s', '', $text );
+		// Line breaks in HTML source don't show, so they mustn't here either.
+		$text = (string) preg_replace( '/[ \t\r\n\f]+/', ' ', $text );
+
+		$text = (string) preg_replace_callback(
+			'#<a\b[^>]*?\bhref\s*=\s*(["\'])(.*?)\1[^>]*>(.*?)</a\s*>#is',
+			function ( $m ) {
+				$url   = trim( html_entity_decode( $m[2], ENT_QUOTES | ENT_HTML5, 'UTF-8' ) );
+				$label = trim( html_entity_decode( wp_strip_all_tags( $m[3] ), ENT_QUOTES | ENT_HTML5, 'UTF-8' ) );
+				if ( '' === $label || ! preg_match( '#^(https?:|mailto:|tel:)#i', $url ) ) {
+					return $m[3];
+				}
+				$shown = preg_replace( '#^(mailto|tel):#i', '', $url );
+				if ( 0 === strcasecmp( rtrim( $label, '/' ), rtrim( $shown, '/' ) ) ) {
+					return $m[3];
+				}
+				// Escaped, since the whole text is entity-decoded below.
+				return $m[3] . ' (' . esc_html( $shown ) . ')';
+			},
+			$text
+		);
+
+		$text = (string) preg_replace( '#<br\b[^>]*>#i', "\n", $text );
+		$text = (string) preg_replace( '#<li\b[^>]*>#i', "\n- ", $text );
+		$text = (string) preg_replace( '#</?(p|div|h[1-6]|ul|ol|dl|dt|dd|table|thead|tbody|tfoot|blockquote|pre|section|article|header|footer|hr)\b[^>]*>#i', "\n", $text );
+		$text = (string) preg_replace( '#</t[dh]\s*>#i', ' ', $text );
+		$text = (string) preg_replace( '#</tr\s*>#i', "\n", $text );
+		$text = wp_strip_all_tags( $text );
+		$text = html_entity_decode( $text, ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+
+		$text = str_replace( "\xC2\xA0", ' ', $text ); // &nbsp;
+		$text = (string) preg_replace( '/[ \t]+/', ' ', $text );
+		$text = (string) preg_replace( '/ ?\n ?/', "\n", $text );
+		$text = (string) preg_replace( '/\n{3,}/', "\n\n", $text );
+		return trim( $text );
 	}
 
 	/**
@@ -272,6 +340,10 @@ class WPEL_Mailer {
 
 		if ( $parsed['is_html'] ) {
 			$fields['html'] = (string) $message;
+			$text           = self::html_to_text( $message );
+			if ( '' !== $text ) {
+				$fields['text'] = $text; // Mailgun sends both as multipart/alternative.
+			}
 		} else {
 			$fields['text'] = (string) $message;
 		}
