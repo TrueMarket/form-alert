@@ -50,6 +50,12 @@ class WPEL_Mailgun_Monitor {
 	/** Cron hook for the every-minute unopened check, scheduled only while the first threshold is in minutes (see unopened_unit()). */
 	const MINUTE_CHECK_HOOK = 'wpel_check_unopened_minutely';
 
+	/** Cron hook for the one-off check booked for when the next unopened alert falls due, see book_next_due_check(). */
+	const DUE_CHECK_HOOK = 'wpel_check_unopened_due';
+
+	/** Seconds after an alert falls due that its check is booked for, so the email is safely past its threshold when it runs. */
+	const DUE_MARGIN = 5;
+
 	/**
 	 * How far along its life each status is, so a late event can't move a row
 	 * back (see advance_status()). Equal stages may replace each other: a
@@ -121,7 +127,10 @@ class WPEL_Mailgun_Monitor {
 		add_action( 'wpel_prune_logs', array( $this, 'prune_logs' ) );
 		add_action( 'wpel_check_unopened', array( $this, 'check_unopened' ) );
 		add_action( self::MINUTE_CHECK_HOOK, array( $this, 'check_unopened_minutely' ) );
+		add_action( self::DUE_CHECK_HOOK, array( $this, 'check_unopened' ) );
 		add_filter( 'cron_schedules', array( $this, 'add_minute_schedule' ) );
+		// A changed threshold or watch list moves when the next alert is due.
+		add_action( 'update_option_' . WPEL_OPTION, array( $this, 'book_next_due_check' ), 10, 0 );
 	}
 
 	/* -------------------------------------------------------------------- */
@@ -218,6 +227,11 @@ class WPEL_Mailgun_Monitor {
 		);
 
 		$this->notify_submission( $this->last_row_id, $to, $headers, $source );
+
+		// Make sure a check runs when this email's unopened alert falls due.
+		if ( WPEL_Sources::is_watched( $source['source'] ) && $this->unopened_alerts_enabled() ) {
+			$this->book_due_check( time() + $this->unopened_first_seconds() + self::DUE_MARGIN );
+		}
 
 		return $args;
 	}
@@ -1235,7 +1249,10 @@ class WPEL_Mailgun_Monitor {
 	/* -------------------------------------------------------------------- */
 
 	/**
-	 * Hourly cron (wpel_check_unopened): flags 'delivered' emails that have
+	 * Hourly cron (wpel_check_unopened), plus a one-off run booked for when
+	 * the next alert falls due (DUE_CHECK_HOOK, see book_next_due_check()),
+	 * so an alert goes out at its threshold rather than at the next hourly
+	 * run: flags 'delivered' emails that have
 	 * sat with open_count = 0 past the configured threshold. Each row is
 	 * alerted at most once per stage (unopened_alerted), and each run sends
 	 * one text per form (source + page) per stage however many rows it flags,
@@ -1285,6 +1302,85 @@ class WPEL_Mailgun_Monitor {
 		if ( $rows ) {
 			$this->notify_unopened( $rows, $after );
 		}
+
+		$this->book_next_due_check();
+	}
+
+	/**
+	 * Books DUE_CHECK_HOOK for when the next unopened alert falls due (see
+	 * next_due_time()), so an email sent at 10:20 with a 1-hour threshold
+	 * is alerted on at 11:20, not at whichever hourly run comes after. Runs
+	 * after every check, when the settings are saved and on update;
+	 * capture_outgoing() books each watched email as it's logged. Like any
+	 * WP-Cron event, it runs on the first page load after that time.
+	 */
+	public function book_next_due_check() {
+		$at = $this->next_due_time();
+		if ( $at ) {
+			$this->book_due_check( $at );
+		}
+	}
+
+	/**
+	 * Makes sure a DUE_CHECK_HOOK run is booked at or before $at. Only one
+	 * is ever booked, however many emails are waiting, since each run books
+	 * the next: an earlier booking is kept, and a later one moves to $at.
+	 *
+	 * @param int $at Unix time.
+	 */
+	private function book_due_check( $at ) {
+		$booked = wp_next_scheduled( self::DUE_CHECK_HOOK );
+		if ( $booked && $booked <= $at ) {
+			return;
+		}
+		if ( $booked ) {
+			wp_clear_scheduled_hook( self::DUE_CHECK_HOOK );
+		}
+		wp_schedule_single_event( $at, self::DUE_CHECK_HOOK );
+	}
+
+	/**
+	 * When the next unopened alert falls due, as a Unix time: the oldest
+	 * watched email still within its first threshold (or, with the secondary
+	 * notice on, its second) plus that threshold and DUE_MARGIN. Emails not
+	 * yet delivered count, since most are within seconds. 0 when nothing is
+	 * waiting or alerts aren't running. An email already past its threshold
+	 * that wasn't flagged (still undelivered then) is left to the hourly run.
+	 *
+	 * @return int
+	 */
+	private function next_due_time() {
+		global $wpdb;
+		if ( ! $this->unopened_alerts_enabled() ) {
+			return 0;
+		}
+		$scope = $this->unopened_scope();
+		if ( '' === $scope ) {
+			return 0;
+		}
+
+		$stages = array( 0 => $this->unopened_first_seconds() );
+		if ( $this->opt( 'unopened_second', 0 ) ) {
+			$stages[1] = $this->unopened_second_hours() * HOUR_IN_SECONDS;
+		}
+
+		$next = 0;
+		foreach ( $stages as $stage => $after ) {
+			// $scope is already prepared, so it's appended rather than run through prepare() again.
+			$oldest = $wpdb->get_var(
+				$wpdb->prepare(
+					'SELECT MIN(created_at) FROM ' . self::table() . "
+					 WHERE status IN ('pending', 'sent', 'temp-fail', 'delivered') AND open_count = 0 AND unopened_alerted = %d AND created_at > %s",
+					$stage,
+					$this->local_mysql_time( time() - $after )
+				) . $scope
+			);
+			if ( $oldest ) {
+				$due  = (int) get_gmt_from_date( $oldest, 'U' ) + $after + self::DUE_MARGIN;
+				$next = $next ? min( $next, $due ) : $due;
+			}
+		}
+		return $next;
 	}
 
 	/**
@@ -1429,11 +1525,26 @@ class WPEL_Mailgun_Monitor {
 			) . $scope . ' ORDER BY id ASC LIMIT 200'
 		);
 
+		$flagged = array();
 		foreach ( (array) $rows as $row ) {
-			// Mark first so a slow/failed notify can't cause the next run to re-alert the same row.
-			$this->update_row( $row->id, array( 'unopened_alerted' => $stage + 1 ), $stage ? 'unopened_alert_second' : 'unopened_alert' );
+			// Marked before notifying, so a slow/failed notify can't cause the
+			// next run to re-alert the same row; and only if still at $stage, so
+			// two checks running at once (the hourly one and a due one, say)
+			// can't both alert it.
+			$claimed = $wpdb->query(
+				$wpdb->prepare(
+					"UPDATE {$table} SET unopened_alerted = %d WHERE id = %d AND unopened_alerted = %d",
+					$stage + 1,
+					$row->id,
+					$stage
+				)
+			);
+			if ( 1 === (int) $claimed ) {
+				$this->log_event( $row->id, $stage ? 'unopened_alert_second' : 'unopened_alert' );
+				$flagged[] = $row;
+			}
 		}
-		return (array) $rows;
+		return $flagged;
 	}
 
 	/**

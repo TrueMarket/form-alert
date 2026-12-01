@@ -67,6 +67,8 @@ class WPEL_Activator {
 		self::drop_alert_unopened();
 		self::drop_unopened_channel();
 		self::decouple_submission_texts( $previous );
+		// Emails logged before this version had no due check booked.
+		WPEL_Mailgun_Monitor::instance()->book_next_due_check();
 	}
 
 	/**
@@ -225,6 +227,7 @@ class WPEL_Activator {
 			wp_unschedule_event( $ts, 'wpel_check_unopened' );
 		}
 		wp_clear_scheduled_hook( WPEL_Mailgun_Monitor::MINUTE_CHECK_HOOK );
+		wp_clear_scheduled_hook( WPEL_Mailgun_Monitor::DUE_CHECK_HOOK );
 		// Scheduled by WPEL_Health_Report itself once reports are set up.
 		wp_clear_scheduled_hook( WPEL_Health_Report::CRON_HOOK );
 	}

@@ -2,7 +2,7 @@
 Contributors: jimlaroche
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
-Stable tag: 2.2.32
+Stable tag: 2.2.33
 
 Sends outgoing WordPress email through the Mailgun HTTP API, logs every send, reconciles delivery via Mailgun webhooks, and alerts on failure.
 
@@ -11,6 +11,12 @@ Sends outgoing WordPress email through the Mailgun HTTP API, logs every send, re
 Form Alert replaces WP Mail SMTP (or any other SMTP plugin) as the mail transport, sending directly through Mailgun's HTTP API. Every send is logged and reconciled against Mailgun's webhook events (delivered vs. bounced vs. complained), and failures trigger alerts by email and SMS (Twilio). Sites without their own Mailgun domain yet send through a shared Mailgun SMTP fallback, with no delivery or open tracking. See README.md in the plugin folder for full setup and configuration details.
 
 == Changelog ==
+
+= 2.2.33 =
+* Booked an unopened check (wpel_check_unopened_due) for the moment the next watched email's alert fell due, so an email sent at 10:20 with a 1-hour setting was alerted on at 11:20 rather than at the next hourly check, up to 2 hours after sending; one check was booked at a time and each run booked the next, the hourly check stayed as a backstop, and like any WP-Cron event it ran on the first page load after that time
+* Rebooked that check when the settings were saved and on update, so emails already waiting followed a changed setting
+* Claimed each email for its alert with a single conditional database update, so two checks running at once couldn't alert the same email twice
+* Cleared the booked check on deactivation
 
 = 2.2.32 =
 * Added a plain-text version to every HTML email, sent through the Mailgun API or the SMTP fallback, since spam filters scored HTML-only mail worse; it kept the same words as the HTML, showed a link's address in brackets when it differed from the link text, and left a plain-text version another plugin had already set alone
