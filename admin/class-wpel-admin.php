@@ -976,12 +976,12 @@ class WPEL_Admin {
 						<tr>
 							<th scope="row"><label for="wpel_domain">Mailgun sending domain</label></th>
 							<td><input name="<?php echo esc_attr( WPEL_OPTION ); ?>[domain]" id="wpel_domain" type="text" class="regular-text" placeholder="mg.example.com" value="<?php echo esc_attr( isset( $o['domain'] ) ? $o['domain'] : '' ); ?>">
-							<p class="description">e.g. <code>mg.example.com</code>. Create one <a href="https://app.mailgun.com/mg/sending/new-domain" target="_blank">here</a>.</p></td>
+							<p class="description">e.g. <code>mg.example.com</code>. Create one <a href="https://app.mailgun.com/mg/sending/new-domain" target="_blank">here</a>. Each site needs its own domain, because Mailgun's delivery and open webhooks are set per domain.</p></td>
 						</tr>
 						<tr>
 							<th scope="row"><label for="wpel_signing_key">Webhook signing key</label></th>
 							<td><input name="<?php echo esc_attr( WPEL_OPTION ); ?>[signing_key]" id="wpel_signing_key" type="password" class="regular-text" autocomplete="new-password" value="<?php echo ! empty( $o['signing_key'] ) ? esc_attr( self::SAVED_SECRET_MASK ) : ''; ?>">
-							<p class="description">Mailgun's <strong>HTTP webhook signing key</strong>, found <a href="https://app.mailgun.com/settings/api_security" target="_blank">here</a>. It's the same for every domain on the Mailgun account. Without it, Mailgun's webhooks are rejected, so emails stay at Sent and opens aren't recorded.</p></td>
+							<p class="description">Mailgun's <strong>HTTP webhook signing key</strong>, found <a href="https://app.mailgun.com/settings/api_security" target="_blank">here</a>. It covers the whole Mailgun account, so every site on that account uses the same key. Without it, Mailgun's webhooks are rejected, so emails stay at Sent and opens aren't recorded.</p></td>
 						</tr>
 						<tr>
 							<th scope="row"><label for="wpel_from_name">From name</label></th>
@@ -1617,7 +1617,7 @@ class WPEL_Admin {
 					</form>
 					<ol style="padding-left:18px;">
 						<li><?php echo $has_domain ? $done : $todo; // phpcs:ignore WordPress.Security.EscapeOutput ?>
-							Create a <strong>dedicated</strong> Mailgun sending domain for this site and enter it on the <strong>Sending</strong> tab. Never reuse another site's domain (see below). Until steps 1 and 2 are done, mail goes out via the SMTP fallback if it's set up.
+							Create a <strong>dedicated</strong> Mailgun sending domain for this site and enter it on the <strong>Sending</strong> tab. Never reuse another site's domain. Until steps 1 and 2 are done, mail goes out via the SMTP fallback if it's set up.
 							<br><a href="https://app.mailgun.com/mg/sending/new-domain" target="_blank">Add domain &rarr;</a>
 						</li>
 						<li><?php echo $has_api_key ? $done : $todo; // phpcs:ignore WordPress.Security.EscapeOutput ?>
@@ -1645,9 +1645,6 @@ class WPEL_Admin {
 						</li>
 						<li><?php echo $has_test_email ? $done : $todo; // phpcs:ignore WordPress.Security.EscapeOutput ?> Click <strong>Send test email</strong> on the General tab to confirm the whole pipeline end to end.</li>
 					</ol>
-					<p class="description" style="border-left:3px solid #d63638;padding-left:8px;">
-						<strong>Why the dedicated domain matters:</strong> Mailgun webhooks are registered per sending domain, not per site. If two WordPress installs share one domain, only whichever site's URL is registered in Mailgun gets real delivery data back — the other site's sends still go out fine, they just silently stop reconciling to delivered/failed and lose open tracking.
-					</p>
 					<?php if ( $all_done ) : ?>
 						<p style="background:#edfaef;border-left:3px solid #1a7f37;padding:8px;margin-bottom:0;">
 							<?php echo $done; // phpcs:ignore WordPress.Security.EscapeOutput ?> <strong>Everything looks good!</strong> This site is fully set up.
