@@ -4,6 +4,18 @@ WordPress plugin that sends all site email through the Mailgun HTTP API, or thro
 
 Setup is done in **Form Alert → Settings**, where a checklist shows what's still missing.
 
+## Setting up a site
+
+The Mailgun webhook signing key covers the whole Mailgun account, so every site that sends through that account uses the same key. Set it once on the boilerplate, in the Sending tab's **Webhook signing key** field or as `WPEL_MAILGUN_SIGNING_KEY` in `wp-config.php` (used while the field is blank). Sites cloned from the boilerplate inherit it.
+
+Each site still needs its own:
+
+- Mailgun sending domain
+- Mailgun API key, so one site's key can be revoked without affecting the others
+- Domain-level webhook in Mailgun, on that site's domain, pointing at its `/wp-json/wpel/v1/mailgun-webhook` URL
+
+A site on a different Mailgun account needs that account's signing key. If the key is ever reset in Mailgun, every site still using the old one rejects Mailgun's webhooks, so emails stay at Sent and opens aren't recorded, until it's updated.
+
 ## Code
 
 - `mailgun-email-monitor.php`: bootstrap, version constant, update checker
